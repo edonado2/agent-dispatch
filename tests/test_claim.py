@@ -1,5 +1,7 @@
 import sqlite3
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
@@ -38,6 +40,52 @@ def test_second_worker_cannot_claim_same_job(tmp_path: Path) -> None:
         assert second.content == b""
 
 
+def test_concurrent_claims_are_exclusive(tmp_path: Path) -> None:
+    with closing(_conn(tmp_path)) as conn:
+        created, _ = create_job(conn, key="concurrent", payload={"a": 1})
+    now = time.time()
+    workers = 8
+    barrier = threading.Barrier(workers)
+
+    def claim_one(index: int) -> dict | None:
+        conn = sqlite3.connect(str(_db_path(tmp_path)))
+        conn.row_factory = sqlite3.Row
+        try:
+            barrier.wait()
+            return claim_job(conn, worker_id=f"w{index}", now=now)
+        finally:
+            conn.close()
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(claim_one, range(workers)))
+
+    claimed = [job for job in results if job is not None]
+    assert len(claimed) == 1
+    assert claimed[0]["id"] == created["id"]
+
+    with closing(_conn(tmp_path)) as conn:
+        running = conn.execute(
+            "SELECT COUNT(*) FROM jobs WHERE status = 'running'"
+        ).fetchone()[0]
+        assert running == 1
+
+
+def test_job_not_available_yet_is_not_claimed(tmp_path: Path) -> None:
+    with closing(_conn(tmp_path)) as conn:
+        job, _ = create_job(conn, key="later", payload={"a": 1})
+        now = time.time()
+        conn.execute(
+            "UPDATE jobs SET available_at = ? WHERE id = ?", (now + 10, job["id"])
+        )
+        conn.commit()
+
+        assert claim_job(conn, worker_id="w1", now=now) is None
+        untouched = get_job(conn, job["id"])
+        assert untouched is not None
+        assert untouched["status"] == "queued"
+        assert untouched["lease_token"] is None
+
+
 def test_expired_running_job_is_reclaimed(tmp_path: Path) -> None:
     with closing(_conn(tmp_path)) as conn:
         job, replay = create_job(conn, key="k1", payload={"a": 1})
@@ -70,6 +118,14 @@ def test_heartbeat_with_wrong_token_is_conflict(tmp_path: Path) -> None:
         refreshed = get_job(conn, created["id"])
         assert refreshed is not None
         assert refreshed["lease_until"] > claimed["lease_until"]
+
+        conn.execute("UPDATE jobs SET status = 'succeeded' WHERE id = ?", (created["id"],))
+        conn.commit()
+        later = refreshed["lease_until"] + LEASE_SECONDS
+        assert heartbeat(conn, created["id"], token, later) is False
+        unchanged = get_job(conn, created["id"])
+        assert unchanged is not None
+        assert unchanged["lease_until"] == refreshed["lease_until"]
 
     with TestClient(create_app(_db_path(tmp_path))) as client:
         created = client.post("/v1/jobs", json={"key": "k2", "payload": {"a": 2}})
