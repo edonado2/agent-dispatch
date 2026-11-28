@@ -81,3 +81,22 @@ def test_run_once_returns_cancelled_when_job_cancelled_after_claim(tmp_path: Pat
         assert stored["status"] == "cancelled"
     finally:
         conn.close()
+
+
+def test_unhashable_handler_name_fails_job(tmp_path: Path) -> None:
+    conn = _conn(tmp_path, "unhashable.sqlite3")
+    try:
+        job, _ = create_job(conn, key="k1", payload={"handler": ["echo"]})
+        now = job["available_at"]
+        result = run_once(conn, worker_id="w1", now=now)
+        assert result == "completed"
+        stored = get_job(conn, job["id"])
+        assert stored is not None
+        assert stored["status"] == "queued"
+        assert stored["attempts"] == 1
+        assert stored["lease_token"] is None
+        assert stored["lease_until"] is None
+        assert stored["error"]
+        assert "unhashable type" in stored["error"]
+    finally:
+        conn.close()

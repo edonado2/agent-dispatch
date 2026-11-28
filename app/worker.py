@@ -40,13 +40,13 @@ def run_once(conn, worker_id: str, now: float) -> str:
     if job["status"] != "running":
         return "cancelled"
 
-    handler_name = job["payload"].get("handler")
-    handler = HANDLERS.get(handler_name)
     token = job["lease_token"]
     if token is None:
         return "cancelled"
 
     try:
+        handler_name = job["payload"].get("handler")
+        handler = HANDLERS.get(handler_name)
         if handler is None:
             raise KeyError(f"unknown handler: {handler_name!r}")
         result = handler(job["payload"])
