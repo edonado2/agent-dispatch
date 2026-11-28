@@ -1,5 +1,6 @@
 import os
 import sqlite3
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -7,7 +8,7 @@ from fastapi import FastAPI, HTTPException, Response
 
 from app.db import init_db
 from app.models import CreateJobRequest
-from app.repository import PayloadMismatchError, create_job, get_job
+from app.repository import PayloadMismatchError, claim_job, create_job, get_job, heartbeat
 
 
 def _db_path(app: FastAPI) -> str | Path:
@@ -45,6 +46,28 @@ def create_app(db_path: str | Path) -> FastAPI:
             return job
         finally:
             conn.close()
+
+    @app.post("/v1/workers/claim")
+    def claim_route(req: dict):
+        conn = _open_conn(app)
+        try:
+            job = claim_job(conn, worker_id=req.get("worker_id", ""), now=time.time())
+        finally:
+            conn.close()
+        if job is None:
+            return Response(status_code=204)
+        return job
+
+    @app.post("/v1/jobs/{job_id}/heartbeat")
+    def heartbeat_route(job_id: int, req: dict):
+        conn = _open_conn(app)
+        try:
+            if not heartbeat(conn, job_id, req.get("token", ""), time.time()):
+                raise HTTPException(status_code=409, detail="invalid lease token")
+            job = get_job(conn, job_id)
+        finally:
+            conn.close()
+        return job
 
     @app.get("/v1/jobs/{job_id}")
     def get_job_route(job_id: int):

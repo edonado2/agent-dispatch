@@ -2,6 +2,9 @@ import hashlib
 import json
 import sqlite3
 import time
+import uuid
+
+from app.config import LEASE_SECONDS
 
 
 class PayloadMismatchError(ValueError):
@@ -66,3 +69,51 @@ def get_job(conn: sqlite3.Connection, job_id: int | str) -> dict | None:
     if row is None:
         return None
     return _row_to_job(row)
+
+
+def claim_job(conn: sqlite3.Connection, *, worker_id: str, now: float) -> dict | None:
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute(
+            """
+            SELECT id FROM jobs
+            WHERE (status = 'queued' OR (status = 'running' AND lease_until < ?))
+              AND available_at <= ?
+            ORDER BY created_at
+            LIMIT 1
+            """,
+            (now, now),
+        ).fetchone()
+        if row is None:
+            conn.rollback()
+            return None
+        job_id = row[0]
+        conn.execute(
+            """
+            UPDATE jobs
+            SET status = 'running', lease_token = ?, lease_until = ?
+            WHERE id = ?
+            """,
+            (uuid.uuid4().hex, now + LEASE_SECONDS, job_id),
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    job = get_job(conn, job_id)
+    assert job is not None
+    return job
+
+
+def heartbeat(
+    conn: sqlite3.Connection, job_id: int | str, token: str, now: float
+) -> bool:
+    cur = conn.execute(
+        """
+        UPDATE jobs SET lease_until = ?
+        WHERE id = ? AND lease_token = ? AND status = 'running'
+        """,
+        (now + LEASE_SECONDS, job_id, token),
+    )
+    conn.commit()
+    return cur.rowcount == 1
