@@ -71,6 +71,24 @@ def get_job(conn: sqlite3.Connection, job_id: int | str) -> dict | None:
     return _row_to_job(row)
 
 
+def cancel_job(conn: sqlite3.Connection, job_id: int | str) -> dict | None:
+    cur = conn.execute(
+        """
+        UPDATE jobs
+        SET status = 'cancelled', lease_token = NULL, lease_until = NULL,
+            updated_at = ?
+        WHERE id = ? AND status NOT IN ('succeeded', 'dead')
+        """,
+        (time.time(), job_id),
+    )
+    conn.commit()
+    if cur.rowcount != 1:
+        return None
+    job = get_job(conn, job_id)
+    assert job is not None
+    return job
+
+
 def claim_job(conn: sqlite3.Connection, *, worker_id: str, now: float) -> dict | None:
     conn.execute("BEGIN IMMEDIATE")
     try:

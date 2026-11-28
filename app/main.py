@@ -10,6 +10,7 @@ from app.db import init_db
 from app.models import CreateJobRequest
 from app.repository import (
     PayloadMismatchError,
+    cancel_job,
     claim_job,
     complete_job,
     create_job,
@@ -75,6 +76,17 @@ def create_app(db_path: str | Path) -> FastAPI:
             job = get_job(conn, job_id)
         finally:
             conn.close()
+        return job
+
+    @app.post("/v1/jobs/{job_id}/cancel")
+    def cancel_route(job_id: int):
+        conn = _open_conn(app)
+        try:
+            job = cancel_job(conn, job_id)
+        finally:
+            conn.close()
+        if job is None:
+            raise HTTPException(status_code=409, detail="job cannot be cancelled")
         return job
 
     @app.post("/v1/jobs/{job_id}/complete")
