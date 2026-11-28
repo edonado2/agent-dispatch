@@ -1,0 +1,34 @@
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      AI_DISPATCH_DB: /data/dispatch.sqlite3
+    volumes:
+      - dispatch-data:/data
+
+  worker-1:
+    build: .
+    command: ["python", "-m", "app.worker"]
+    environment:
+      AI_DISPATCH_DB: /data/dispatch.sqlite3
+      WORKER_ID: worker-1
+    volumes:
+      - dispatch-data:/data
+    depends_on:
+      - api
+
+  worker-2:
+    build: .
+    command: ["python", "-m", "app.worker"]
+    environment:
+      AI_DISPATCH_DB: /data/dispatch.sqlite3
+      WORKER_ID: worker-2
+    volumes:
+      - dispatch-data:/data
+    depends_on:
+      - api
+
+volumes:
+  dispatch-data:

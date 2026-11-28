@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Callable
+from contextlib import closing
 
+from app.db import init_db
 from app.repository import claim_job, complete_job, fail_job, get_job
 
 Handler = Callable[[dict], dict]
@@ -56,3 +59,16 @@ def run_once(conn, worker_id: str, now: float) -> str:
 
     complete_job(conn, job["id"], token, result, now)
     return "completed"
+
+
+def main() -> None:
+    db_path = os.environ.get("AI_DISPATCH_DB", "dispatch.sqlite3")
+    worker_id = os.environ.get("WORKER_ID", "worker")
+    with closing(init_db(db_path)) as conn:
+        while True:
+            if run_once(conn, worker_id, time.time()) == "idle":
+                time.sleep(0.2)
+
+
+if __name__ == "__main__":
+    main()

@@ -20,6 +20,14 @@ from app.repository import (
 )
 
 
+COUNTERS = {
+    "jobs_created": 0,
+    "jobs_claimed": 0,
+    "jobs_retried": 0,
+    "jobs_dead": 0,
+}
+
+
 def _db_path(app: FastAPI) -> str | Path:
     return app.state.db_path
 
@@ -52,6 +60,7 @@ def create_app(db_path: str | Path) -> FastAPI:
                 response.status_code = 200
             else:
                 response.status_code = 201
+                COUNTERS["jobs_created"] += 1
             return job
         finally:
             conn.close()
@@ -65,6 +74,7 @@ def create_app(db_path: str | Path) -> FastAPI:
             conn.close()
         if job is None:
             return Response(status_code=204)
+        COUNTERS["jobs_claimed"] += 1
         return job
 
     @app.post("/v1/jobs/{job_id}/heartbeat")
@@ -113,7 +123,20 @@ def create_app(db_path: str | Path) -> FastAPI:
             conn.close()
         if job is None:
             raise HTTPException(status_code=409, detail="invalid lease token")
+        if job["status"] == "queued":
+            COUNTERS["jobs_retried"] += 1
+        elif job["status"] == "dead":
+            COUNTERS["jobs_dead"] += 1
         return job
+
+    @app.get("/healthz")
+    def healthz_route():
+        return {"status": "ok"}
+
+    @app.get("/metrics")
+    def metrics_route():
+        text = "".join(f"{name} {value}\n" for name, value in COUNTERS.items())
+        return Response(content=text, media_type="text/plain")
 
     @app.get("/v1/jobs/{job_id}")
     def get_job_route(job_id: int):
