@@ -4,6 +4,10 @@ import sqlite3
 import time
 
 
+class PayloadMismatchError(ValueError):
+    pass
+
+
 def _payload_hash(payload: dict) -> str:
     canonical = json.dumps(payload, sort_keys=True)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -53,7 +57,7 @@ def create_job(conn: sqlite3.Connection, *, key: str, payload: dict) -> tuple[di
             raise
         existing = _row_to_job(row)
         if existing["payload_hash"] != payload_hash:
-            raise ValueError("payload_mismatch")
+            raise PayloadMismatchError("payload mismatch")
         return existing, True
 
 

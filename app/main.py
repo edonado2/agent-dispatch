@@ -1,35 +1,42 @@
+import os
 import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import Depends, FastAPI, HTTPException, Response
 
 from app.db import init_db
 from app.models import CreateJobRequest
-from app.repository import create_job, get_job
+from app.repository import PayloadMismatchError, create_job, get_job
+
+
+def _db_path(app: FastAPI) -> str | Path:
+    return app.state.db_path
 
 
 def create_app(db_path: str | Path) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        conn = init_db(db_path)
-        conn.row_factory = sqlite3.Row
-        app.state.conn = conn
-        try:
-            yield
-        finally:
-            conn.close()
+        init_db(db_path).close()
+        app.state.db_path = str(db_path)
+        yield
 
     app = FastAPI(lifespan=lifespan)
 
-    @app.post("/v1/jobs")
-    def post_job(req: CreateJobRequest, response: Response):
+    def conn_dep():
+        conn = sqlite3.connect(str(_db_path(app)))
+        conn.row_factory = sqlite3.Row
         try:
-            job, replay = create_job(app.state.conn, key=req.key, payload=req.payload)
-        except ValueError as exc:
-            if str(exc) == "payload_mismatch":
-                raise HTTPException(status_code=409, detail="payload mismatch") from exc
-            raise
+            yield conn
+        finally:
+            conn.close()
+
+    @app.post("/v1/jobs")
+    def post_job(req: CreateJobRequest, response: Response, conn: sqlite3.Connection = Depends(conn_dep)):
+        try:
+            job, replay = create_job(conn, key=req.key, payload=req.payload)
+        except PayloadMismatchError as exc:
+            raise HTTPException(status_code=409, detail="payload mismatch") from exc
         if replay:
             response.headers["Idempotent-Replay"] = "true"
             response.status_code = 200
@@ -38,10 +45,13 @@ def create_app(db_path: str | Path) -> FastAPI:
         return job
 
     @app.get("/v1/jobs/{job_id}")
-    def get_job_route(job_id: int):
-        job = get_job(app.state.conn, job_id)
+    def get_job_route(job_id: int, conn: sqlite3.Connection = Depends(conn_dep)):
+        job = get_job(conn, job_id)
         if job is None:
             raise HTTPException(status_code=404, detail="job not found")
         return job
 
     return app
+
+
+app = create_app(os.environ.get("AI_DISPATCH_DB", "dispatch.sqlite3"))

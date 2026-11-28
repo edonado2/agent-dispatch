@@ -1,5 +1,10 @@
+import importlib
+import os
+import sqlite3
 from pathlib import Path
 
+import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.db import init_db
@@ -41,3 +46,29 @@ def test_same_key_different_payload_rejects(tmp_path: Path) -> None:
         assert first.status_code == 201
         second = client.post("/v1/jobs", json={"key": "k1", "payload": {"a": 2}})
         assert second.status_code == 409
+
+
+def test_payload_mismatch_raises_typed_error(tmp_path: Path) -> None:
+    from app.repository import PayloadMismatchError, create_job
+
+    db_path = tmp_path / "jobs.sqlite3"
+    conn = init_db(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        create_job(conn, key="k1", payload={"a": 1})
+        with pytest.raises(PayloadMismatchError):
+            create_job(conn, key="k1", payload={"a": 2})
+    finally:
+        conn.close()
+
+
+def test_module_exports_app(monkeypatch, tmp_path: Path) -> None:
+    db_path = tmp_path / "export.sqlite3"
+    monkeypatch.setenv("AI_DISPATCH_DB", str(db_path))
+    import app.main as main_mod
+
+    main_mod = importlib.reload(main_mod)
+    assert isinstance(main_mod.app, FastAPI)
+    with TestClient(main_mod.app) as client:
+        resp = client.post("/v1/jobs", json={"key": "k1", "payload": {"a": 1}})
+        assert resp.status_code == 201
