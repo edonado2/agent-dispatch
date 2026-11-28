@@ -4,7 +4,7 @@ import sqlite3
 import time
 import uuid
 
-from app.config import LEASE_SECONDS
+from app.config import BACKOFF_BASE, BACKOFF_CAP, LEASE_SECONDS, MAX_ATTEMPTS
 
 
 class PayloadMismatchError(ValueError):
@@ -117,3 +117,87 @@ def heartbeat(
     )
     conn.commit()
     return cur.rowcount == 1
+
+
+def _retry_jitter(job_id: int | str) -> float:
+    return (int(job_id) * 0.137) % 1.0
+
+
+def complete_job(
+    conn: sqlite3.Connection,
+    job_id: int | str,
+    token: str,
+    result: object,
+    now: float,
+) -> dict | None:
+    cur = conn.execute(
+        """
+        UPDATE jobs
+        SET status = 'succeeded', result = ?, lease_token = NULL,
+            lease_until = NULL, updated_at = ?
+        WHERE id = ? AND lease_token = ? AND status = 'running'
+        """,
+        (json.dumps(result, sort_keys=True), now, job_id, token),
+    )
+    conn.commit()
+    if cur.rowcount != 1:
+        return None
+    job = get_job(conn, job_id)
+    assert job is not None
+    return job
+
+
+def fail_job(
+    conn: sqlite3.Connection,
+    job_id: int | str,
+    token: str,
+    error: str,
+    now: float,
+) -> dict | None:
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute(
+            """
+            SELECT attempts FROM jobs
+            WHERE id = ? AND lease_token = ? AND status = 'running'
+            """,
+            (job_id, token),
+        ).fetchone()
+        if row is None:
+            conn.rollback()
+            return None
+        attempts = row[0] + 1
+        if attempts >= MAX_ATTEMPTS:
+            conn.execute(
+                """
+                UPDATE jobs
+                SET status = 'dead', attempts = ?, error = ?, lease_token = NULL,
+                    lease_until = NULL, updated_at = ?
+                WHERE id = ?
+                """,
+                (attempts, error, now, job_id),
+            )
+        else:
+            delay = min(BACKOFF_CAP, BACKOFF_BASE * 2 ** (attempts - 1))
+            conn.execute(
+                """
+                UPDATE jobs
+                SET status = 'queued', attempts = ?, error = ?, available_at = ?,
+                    lease_token = NULL, lease_until = NULL, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    attempts,
+                    error,
+                    now + delay + _retry_jitter(job_id),
+                    now,
+                    job_id,
+                ),
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    job = get_job(conn, job_id)
+    assert job is not None
+    return job

@@ -8,7 +8,15 @@ from fastapi import FastAPI, HTTPException, Response
 
 from app.db import init_db
 from app.models import CreateJobRequest
-from app.repository import PayloadMismatchError, claim_job, create_job, get_job, heartbeat
+from app.repository import (
+    PayloadMismatchError,
+    claim_job,
+    complete_job,
+    create_job,
+    fail_job,
+    get_job,
+    heartbeat,
+)
 
 
 def _db_path(app: FastAPI) -> str | Path:
@@ -67,6 +75,32 @@ def create_app(db_path: str | Path) -> FastAPI:
             job = get_job(conn, job_id)
         finally:
             conn.close()
+        return job
+
+    @app.post("/v1/jobs/{job_id}/complete")
+    def complete_route(job_id: int, req: dict):
+        conn = _open_conn(app)
+        try:
+            job = complete_job(
+                conn, job_id, req.get("token", ""), req.get("result"), time.time()
+            )
+        finally:
+            conn.close()
+        if job is None:
+            raise HTTPException(status_code=409, detail="invalid lease token")
+        return job
+
+    @app.post("/v1/jobs/{job_id}/fail")
+    def fail_route(job_id: int, req: dict):
+        conn = _open_conn(app)
+        try:
+            job = fail_job(
+                conn, job_id, req.get("token", ""), req.get("error", ""), time.time()
+            )
+        finally:
+            conn.close()
+        if job is None:
+            raise HTTPException(status_code=409, detail="invalid lease token")
         return job
 
     @app.get("/v1/jobs/{job_id}")
