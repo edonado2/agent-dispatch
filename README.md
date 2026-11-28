@@ -29,7 +29,7 @@ A failed job is requeued with exponential backoff until it reaches three attempt
 
 I put every claim state change inside one `BEGIN IMMEDIATE` transaction in `app/repository.py`. That is what stops two workers from taking the same job when they claim at the same instant. Leases carry a token, so a late heartbeat or completion after cancellation returns 409 instead of resurrecting the job. The worker in `app/worker.py` calls registered handlers in process, with `echo` and `sleep` in `HANDLERS`. A payload names a handler, it never runs a shell command.
 
-The hard part was time. A failed job only becomes claimable again when `available_at` arrives, and an expired running lease becomes claimable with a fresh token. I added a small deterministic jitter based on the job id to the backoff so retries from different jobs do not all land at the same instant. Running two workers in compose against one shared volume made the claim rule real instead of theoretical.
+The hard part was time. A failed job only becomes claimable again when `available_at` arrives, and an expired running lease becomes claimable with a fresh token. I added a small deterministic jitter based on the job id to the backoff so retries from different jobs do not all land at the same instant. The compose setup runs two workers against one shared volume, which makes the claim rule real instead of theoretical.
 
 ## Tests
 
