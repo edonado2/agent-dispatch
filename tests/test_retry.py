@@ -213,3 +213,56 @@ def test_retry_jitter_depends_on_job_id(tmp_path: Path) -> None:
             assert failed is not None
             delays.append(failed["available_at"] - now - BACKOFF_BASE)
     assert delays[0] != delays[1]
+
+
+def test_fail_endpoint_rejects_succeeded_job_with_matching_token(tmp_path: Path) -> None:
+    with TestClient(create_app(_db_path(tmp_path))) as client:
+        client.post("/v1/jobs", json={"key": "k1", "payload": {"a": 1}})
+        claimed = client.post("/v1/workers/claim", json={"worker_id": "w1"}).json()
+        job_id = claimed["id"]
+        token = claimed["lease_token"]
+
+        completed = client.post(
+            f"/v1/jobs/{job_id}/complete",
+            json={"token": token, "result": {"ok": True}},
+        )
+        assert completed.status_code == 200
+
+        resp = client.post(
+            f"/v1/jobs/{job_id}/fail",
+            json={"token": token, "error": "boom"},
+        )
+        assert resp.status_code == 409
+
+        job = client.get(f"/v1/jobs/{job_id}").json()
+        assert job["status"] == "succeeded"
+        assert job["result"] == {"ok": True}
+        assert job["error"] is None
+
+
+def test_complete_endpoint_rejects_dead_job_with_matching_token(tmp_path: Path) -> None:
+    claimed, now = _claim(tmp_path)
+    token = claimed["lease_token"]
+    with closing(_conn(tmp_path)) as conn:
+        for _ in range(MAX_ATTEMPTS):
+            failed = repository.fail_job(conn, claimed["id"], token, "boom", now)
+            assert failed is not None
+            if failed["status"] == "queued":
+                reclaimed = repository.claim_job(
+                    conn, worker_id="w2", now=failed["available_at"]
+                )
+                assert reclaimed is not None
+                token = reclaimed["lease_token"]
+                now = failed["available_at"]
+        assert failed["status"] == "dead"
+
+    with TestClient(create_app(_db_path(tmp_path))) as client:
+        resp = client.post(
+            f"/v1/jobs/{claimed['id']}/complete",
+            json={"token": token, "result": {"ok": True}},
+        )
+        assert resp.status_code == 409
+
+        job = client.get(f"/v1/jobs/{claimed['id']}").json()
+        assert job["status"] == "dead"
+        assert job["attempts"] == MAX_ATTEMPTS
