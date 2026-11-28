@@ -1,6 +1,7 @@
 import importlib
 import os
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -72,3 +73,18 @@ def test_module_exports_app(monkeypatch, tmp_path: Path) -> None:
     with TestClient(main_mod.app) as client:
         resp = client.post("/v1/jobs", json={"key": "k1", "payload": {"a": 1}})
         assert resp.status_code == 201
+
+
+def test_concurrent_same_key_posts_create_one_job(tmp_path: Path) -> None:
+    with _client(tmp_path) as client:
+        def post_one(_i: int):
+            return client.post("/v1/jobs", json={"key": "same", "payload": {"a": 1}})
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            responses = list(pool.map(post_one, range(24)))
+
+        assert all(r.status_code in (200, 201) for r in responses)
+        ids = {r.json()["id"] for r in responses}
+        assert len(ids) == 1
+        assert sum(1 for r in responses if r.status_code == 201) == 1
+        assert sum(1 for r in responses if r.status_code == 200) == 23
